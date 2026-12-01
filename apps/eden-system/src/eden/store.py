@@ -15,7 +15,39 @@ MAX_TEXT = 140
 
 DEMO_USERS = (("aoi", "あおい"), ("yuto", "ゆうと"), ("sakura", "さくら"))
 DEMO_FRIENDS = (("aoi", "yuto"),)  # sakura is nobody's friend in the demo
-DEMO_CENTER = (35.68123, 139.76712)  # Tokyo Station, Marunouchi side
+DEMO_CENTER = (35.68123, 139.76712)  # Tokyo Station, Marunouchi side; used only when the device location is unavailable
+
+# Sample places with public comments, so the demo has something to see. Seeded once into the app database
+# (not into test stores). Each place: search aliases, an AI-style anchor, and comments (author, text, offset in metres N/E
+# from the anchor; offset None = attached to the anchor itself).
+SAMPLE_PLACES = (
+    {"id": "shibuya", "name": "渋谷スクランブル交差点", "aliases": ("渋谷", "スクランブル", "shibuya", "ハチ公"),
+     "lat": 35.65950, "lon": 139.70055,
+     "photo": {"file": "shibuya.jpg", "author": "Syced", "license": "CC0 1.0",
+               "source": "https://commons.wikimedia.org/wiki/File:Shibuya_Scramble_crossing.jpg"},
+     "anchor": ("渋谷スクランブル交差点", "駅前の大きな交差点。四方向の横断歩道が同時に青になる。"),
+     "comments": (("aoi", "青信号の一斉スタートは何度見ても圧巻！", None),
+                  ("yuto", "上から見るなら駅ビルの展望スペースがおすすめ", None),
+                  ("sakura", "夜は人が多いので、待ち合わせはハチ公より少し離れた所が楽", (55, 10)),
+                  ("yuto", "ここで待ち合わせ。改札を出て左です", (-30, -25)))},
+    {"id": "asakusa", "name": "浅草 雷門", "aliases": ("浅草", "雷門", "浅草寺", "仲見世", "asakusa", "kaminarimon"),
+     "lat": 35.71106, "lon": 139.79631,
+     "photo": {"file": "asakusa.jpg", "author": "Daderot", "license": "Public domain",
+               "source": "https://commons.wikimedia.org/wiki/File:Kaminarimon_(outer_gate),_Sensoji_Temple,_Akakusa,_Tokyo.jpg"},
+     "anchor": ("浅草 雷門", "浅草寺の総門。「雷門」と書かれた大きな赤い提灯が下がる。"),
+     "comments": (("aoi", "大提灯の下から見上げると迫力がすごい", None),
+                  ("sakura", "朝早いと人が少なくて写真が撮りやすい", None),
+                  ("yuto", "仲見世の人形焼き、焼きたてがおすすめ", (60, 0)),
+                  ("aoi", "隅田川側に歩くとスカイツリーがよく見える", (-20, 120)))},
+    {"id": "glico", "name": "道頓堀グリコサイン", "aliases": ("グリコ", "道頓堀", "戎橋", "難波", "なんば", "大阪", "glico"),
+     "lat": 34.66893, "lon": 135.50124,
+     "photo": {"file": "dotonbori.jpg", "author": "そらみみ (Soramimi)", "license": "CC BY-SA 4.0",
+               "source": "https://commons.wikimedia.org/wiki/File:Glico_Man_Neon_Sign_and_Ebisubashi_Bridge_at_night.jpg"},
+     "anchor": ("道頓堀グリコサイン", "戎橋の北側から見える、ゴールインする走者の大きな看板。"),
+     "comments": (("sakura", "同じポーズで写真を撮る人がたくさん", None),
+                  ("aoi", "夜のライトアップがきれい。戎橋の上からが一番よく見える", None),
+                  ("yuto", "川沿いの遊歩道は混雑が少なめで歩きやすい", (-35, 40)))},
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL);
@@ -63,6 +95,35 @@ class Store:
             self.db.executemany("INSERT INTO users VALUES (?, ?)", DEMO_USERS)
             self.db.executemany("INSERT INTO friends VALUES (?, ?)", [*DEMO_FRIENDS, *[(b, a) for a, b in DEMO_FRIENDS]])
             self.db.commit()
+
+    def seed_samples(self) -> None:
+        """Add the sample places and their public comments once (skipped if the anchor already exists)."""
+        for place in SAMPLE_PLACES:
+            label, desc = place["anchor"]
+            if self.db.execute("SELECT 1 FROM anchors WHERE label = ?", (label,)).fetchone():
+                continue
+            anchor_id = self.add_anchor(place["lat"], place["lon"], label, desc)
+            for i, (author, text, offset) in enumerate(place["comments"]):
+                lat, lon, aid = place["lat"], place["lon"], anchor_id
+                if offset is not None:
+                    lat += offset[0] / 111_320
+                    lon += offset[1] / (111_320 * math.cos(math.radians(place["lat"])))
+                    aid = None
+                self.db.execute("INSERT INTO comments (author, lat, lon, anchor_id, text, visibility, created_at, expires_at) "
+                                "VALUES (?,?,?,?,?, 'public', ?, NULL)", (author, lat, lon, aid, text, self.now() - 600 * (i + 1)))
+            self.db.commit()
+
+    def search_local(self, query: str, limit: int = 5) -> list[dict]:
+        """Sample places and AI-recognised objects whose name contains the query."""
+        q = query.strip().lower()
+        out = [{"title": p["name"], "lat": p["lat"], "lon": p["lon"], "source": "sample"} for p in SAMPLE_PLACES
+               if q in p["name"].lower() or any(q in a.lower() or a.lower() in q for a in p["aliases"])]
+        seen = {o["title"] for o in out}
+        for r in self.db.execute("SELECT label, lat, lon FROM anchors ORDER BY id DESC").fetchall():
+            if q in r["label"].lower() and r["label"] not in seen:
+                out.append({"title": r["label"], "lat": r["lat"], "lon": r["lon"], "source": "anchor"})
+                seen.add(r["label"])
+        return out[:limit]
 
     # ---- users ------------------------------------------------------------------------------
     def users(self) -> list[dict]:

@@ -22,6 +22,15 @@ Python 依存は `uv.lock` でハッシュ付きに固定し、`pyproject.toml` 
 補足の試作。直接依存は `flask` 3.1.3・`pillow` 13.0.0・`pydantic` 2.14.4・`pytest` 9.2.0（dev）で、上表と同じ版・ライセンス。
 Leaflet 1.9.4 も同じ検証済みの配布物を同梱。追加の依存はない。
 
+同梱するサンプル写真（`apps/eden-system/src/eden/static/samples/`、2026-12-01 取得）。Wikimedia Commons の配布物を長辺1280pxに縮小し、EXIF 等のメタデータを除去して再保存した。画面のカメラ欄に撮影者・ライセンス・出典リンクを表示する。
+
+| File | 被写体 | 撮影者 | License | Source |
+|---|---|---|---|---|
+| `shibuya.jpg` | 渋谷スクランブル交差点 | Syced | CC0 1.0 | https://commons.wikimedia.org/wiki/File:Shibuya_Scramble_crossing.jpg |
+| `asakusa.jpg` | 浅草寺 雷門 | Daderot | Public domain | https://commons.wikimedia.org/wiki/File:Kaminarimon_(outer_gate),_Sensoji_Temple,_Akakusa,_Tokyo.jpg |
+| `dotonbori.jpg` | 道頓堀 グリコサインと戎橋 | そらみみ (Soramimi) | CC BY-SA 4.0（縮小した派生物も同ライセンス） | https://commons.wikimedia.org/wiki/File:Glico_Man_Neon_Sign_and_Ebisubashi_Bridge_at_night.jpg |
+
+
 ### 同梱するフロントエンド
 
 | Package | Version | License | Purpose | Integrity |

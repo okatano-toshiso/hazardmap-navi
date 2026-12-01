@@ -7,79 +7,95 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='vendor/leaflet-1.9.4/leaflet.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
 </head>
-<body data-csrf="{{ csrf }}">
+<body data-csrf="{{ csrf }}" class="menu-open preload">
 <header class="top">
-  <h1>EDEN SYSTEM</h1>
-  <p>その場所にいる人だけが、場所と、AIが写真から見分けた建物・看板・モノにコメントを残せます。友達だけに見せる「プライベート」と、誰でも見られる「パブリック」があります。</p>
+  <button type="button" id="menu-toggle" class="menu-toggle" aria-controls="menu" aria-expanded="true">
+    <span class="bars" aria-hidden="true"><i></i><i></i><i></i></span><span class="lbl">メニュー</span>
+  </button>
+  <div class="brand">
+    <h1>EDEN SYSTEM</h1>
+    <p>その場所にいる人だけが、場所と、AIが写真から見分けた建物・看板・モノにコメントを残せます。</p>
+  </div>
+  <span class="now" id="now-user" aria-live="polite"></span>
 </header>
 
-<main class="layout">
-  <section class="views">
+<div class="shell">
+  <aside class="menu" id="menu" aria-label="操作メニュー">
+    <div class="menu-inner">
+      <details class="sec" id="m-user" open>
+        <summary>利用者</summary>
+        <div class="users" id="users" role="radiogroup" aria-label="利用者"></div>
+        <p class="sub" id="friends"></p>
+      </details>
+
+      <details class="sec" id="m-place" open>
+        <summary>今いる場所</summary>
+        <div class="row"><button type="button" id="locate" class="primary">現在地を使う</button><span class="sub" id="here">現在地を取得しています…</span></div>
+        <form id="search" class="search" role="search">
+          <input type="search" id="q" maxlength="60" placeholder="場所を検索（例：渋谷、グリコ、道頓堀）" aria-label="場所を検索">
+          <button type="submit" class="secondary">検索</button>
+        </form>
+        <ul id="results" class="results" hidden></ul>
+        <p class="sub">サンプル：<span id="samples"></span></p>
+      </details>
+
+      <details class="sec" id="m-ai" open>
+        <summary>写真で対象を見分ける（AI）</summary>
+        {% if vision.external %}
+        <label class="consent"><input type="checkbox" id="consent"> 写真（位置情報などは除去・縮小）を外部AI（{{ vision.model }}）へ送ることに同意します。人物は認識しません。</label>
+        {% endif %}
+        <div class="row">
+          <button type="button" id="snap" class="secondary">カメラの映像で認識</button>
+          <button type="button" id="snap-sample" class="secondary" hidden>サンプル写真で認識</button>
+          <label class="file secondary">写真を選ぶ<input type="file" id="file" accept="image/*" capture="environment" hidden></label>
+        </div>
+        <div id="recog" class="recog" hidden></div>
+      </details>
+
+      <details class="sec" id="m-post" open>
+        <summary>コメントを残す</summary>
+        <p class="sub" id="target">対象：今いる場所（写真で見分けると、その対象に結び付きます）</p>
+        <textarea id="text" rows="2" maxlength="{{ cfg.maxText }}" placeholder="例：ちょっと離れてる。待ってて／この先のラーメン屋はおいしい！"></textarea>
+        <div class="vis" role="radiogroup" aria-label="公開範囲">
+          <button type="button" class="v on" data-vis="private" role="radio" aria-checked="true">プライベート（友達・24時間）</button>
+          <button type="button" class="v" data-vis="public" role="radio" aria-checked="false">パブリック</button>
+        </div>
+        <div class="row end"><button type="button" id="post" class="primary">残す</button></div>
+        <p id="post-msg" class="msg" aria-live="polite"></p>
+      </details>
+
+      <details class="sec" id="m-list" open>
+        <summary>近くのコメント（{{ cfg.cameraRadius|int }}m以内）<span class="count" id="count"></span></summary>
+        <ul id="list" class="list"></ul>
+      </details>
+
+      <p class="foot">採用課題の補足の試作です。書き込みは今いる場所から{{ cfg.writeRadius|int }}m以内だけ。プライベートは本人と友達だけに見え、24時間で消えます。人の顔や姿から個人を特定する機能はありません。
+        位置はブラウザが送るため、偽装は防げません（試作の限界）。地図：地理院タイル、Leaflet。場所の検索は国土地理院の地名検索を使い、検索語だけを送ります。</p>
+    </div>
+  </aside>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="views">
     <div class="camera" id="camera">
-      <video id="video" autoplay playsinline muted></video>
+      <img id="scene" class="scene" alt="" hidden>
+      <video id="video" autoplay playsinline muted hidden></video>
       <img id="still" class="still" alt="AIが見分けた写真" hidden>
       <button type="button" id="still-close" class="still-close" aria-label="カメラ映像に戻る" hidden>× カメラに戻る</button>
-      <div class="camera-empty" id="camera-empty">カメラ越しの表示（ボタンでカメラを起動）</div>
+      <div class="camera-empty" id="camera-empty">カメラ越しの表示（「カメラ」スイッチをオンにすると起動します）</div>
+      <p class="credit" id="scene-credit" hidden></p>
       <div id="tags" class="tags" aria-live="polite"></div>
       <div class="hud">
-        <button type="button" id="cam-start" class="ghost">カメラを起動</button>
+        <button type="button" id="cam-start" class="switch" role="switch" aria-checked="false">
+          <span class="track" aria-hidden="true"><span class="knob"></span></span><span class="sw-lbl">カメラ</span><span class="sw-state">オフ</span>
+        </button>
         <label class="heading">方角 <input type="range" id="heading" min="0" max="359" value="0"><span id="heading-v">0°</span></label>
         <button type="button" id="compass" class="ghost">方位センサーを使う</button>
       </div>
     </div>
     <div id="map"></div>
     <p class="hint">吹き出しの色：<span class="key pub">パブリック</span><span class="key pri">プライベート</span><span class="key ai">AI（見分けた対象）</span>。地図をクリックすると、その地点に「いる」ことにします（PC での試用向け）。</p>
-  </section>
-
-  <section class="panel">
-    <div class="card">
-      <h2>利用者</h2>
-      <div class="users" id="users" role="radiogroup" aria-label="利用者"></div>
-      <p class="sub" id="friends"></p>
-    </div>
-
-    <div class="card">
-      <h2>今いる場所</h2>
-      <div class="row"><button type="button" id="locate" class="primary">現在地を使う</button><span class="sub" id="here">東京駅（デモ）</span></div>
-    </div>
-
-    <div class="card">
-      <h2>写真で対象を見分ける（AI）</h2>
-      {% if vision.external %}
-      <label class="consent"><input type="checkbox" id="consent"> 写真（位置情報などは除去・縮小）を外部AI（{{ vision.model }}）へ送ることに同意します。人物は認識しません。</label>
-      {% endif %}
-      <div class="row">
-        <button type="button" id="snap" class="secondary">カメラの映像で認識</button>
-        <label class="file secondary">写真を選ぶ<input type="file" id="file" accept="image/*" capture="environment" hidden></label>
-      </div>
-      <div id="recog" class="recog" hidden></div>
-    </div>
-
-    <div class="card">
-      <h2>コメントを残す</h2>
-      <p class="sub" id="target">対象：今いる場所（写真で見分けると、その対象に結び付きます）</p>
-      <textarea id="text" rows="2" maxlength="{{ cfg.maxText }}" placeholder="例：ちょっと離れてる。待ってて／この先のラーメン屋はおいしい！"></textarea>
-      <div class="row">
-        <div class="vis" role="radiogroup" aria-label="公開範囲">
-          <button type="button" class="v on" data-vis="private" role="radio" aria-checked="true">プライベート（友達だけ・24時間）</button>
-          <button type="button" class="v" data-vis="public" role="radio" aria-checked="false">パブリック</button>
-        </div>
-        <button type="button" id="post" class="primary">残す</button>
-      </div>
-      <p id="post-msg" class="msg" aria-live="polite"></p>
-    </div>
-
-    <div class="card">
-      <h2>近くのコメント（{{ cfg.cameraRadius|int }}m以内）</h2>
-      <ul id="list" class="list"></ul>
-    </div>
-  </section>
-</main>
-
-<footer class="foot">
-  <p>採用課題の補足の試作です。書き込みは今いる場所から{{ cfg.writeRadius|int }}m以内だけ。プライベートは本人と友達だけに見え、24時間で消えます。人の顔や姿から個人を特定する機能はありません。
-     位置はブラウザが送るため、偽装は防げません（試作の限界）。地図：地理院タイル、Leaflet。</p>
-</footer>
+  </main>
+</div>
 
 <script type="application/json" id="cfg">{{ cfg|tojson }}</script>
 <script src="{{ url_for('static', filename='vendor/leaflet-1.9.4/leaflet.js') }}"></script>

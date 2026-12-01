@@ -90,9 +90,12 @@ class MockVision:
     LABELS = ("赤い看板のラーメン店", "駅舎のドーム屋根", "角の自動販売機", "公園の時計塔", "青い外壁のカフェ")
     BLOCKED = re.compile(r"(死ね|殺す|バカ|\d{2,4}-\d{2,4}-\d{3,4})")
 
+    def __init__(self, known: dict[str, str] | None = None) -> None:
+        self.known = dict(known or {})  # sha256 of a prepared photo -> label (the bundled sample photos)
+
     def recognize(self, jpeg: bytes, candidates: list[dict]) -> Recognition:
-        h = int(hashlib.sha256(jpeg).hexdigest(), 16)
-        label = self.LABELS[h % len(self.LABELS)]
+        digest = hashlib.sha256(jpeg).hexdigest()
+        label = self.known.get(digest) or self.LABELS[int(digest, 16) % len(self.LABELS)]
         match = next((c["id"] for c in candidates if c["label"] == label), None)
         return Recognition(label=label, description=f"{label}（モックの認識結果）", main_subject_is_person=False, match_id=match)
 

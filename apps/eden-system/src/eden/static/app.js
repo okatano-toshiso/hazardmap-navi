@@ -6,6 +6,8 @@
   const $ = (id) => document.getElementById(id);
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const FOV = 60; // degrees shown across the camera view
+  const ZOOM = 15; // map zoom when moving to a place (wide enough to see the neighbourhood)
+  const SCENE_RADIUS = 300; // show a sample place's photo when you are this close to it
 
   let user = cfg.users[0].id;
   let here = { lat: cfg.center[0], lon: cfg.center[1] };
@@ -15,7 +17,7 @@
   let nearby = [];
 
   // ---- map --------------------------------------------------------------------------------
-  const map = L.map("map").setView([here.lat, here.lon], 17);
+  const map = L.map("map").setView([here.lat, here.lon], ZOOM);
   L.tileLayer("https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png", {
     maxZoom: 18, attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html">地理院タイル</a>',
   }).addTo(map);
@@ -25,13 +27,51 @@
   const commentLayer = L.layerGroup().addTo(map);
   map.on("click", (e) => setHere(e.latlng.lat, e.latlng.lng, "地図で指定した地点"));
 
+  // ---- drawer menu (left): open on wide screens, closed on phones; the choice is remembered ---------------
+  const narrow = window.matchMedia("(max-width: 900px)");
+  const saved = () => { try { return localStorage.getItem("eden.menu"); } catch (_) { return null; } };
+  function setMenu(open, remember) {
+    document.body.classList.toggle("menu-open", open);
+    $("menu-toggle").setAttribute("aria-expanded", open ? "true" : "false");
+    $("menu-toggle").setAttribute("aria-label", open ? "メニューを閉じる" : "メニューを開く");
+    $("scrim").hidden = !(open && narrow.matches);
+    if (remember && !narrow.matches) { try { localStorage.setItem("eden.menu", open ? "open" : "closed"); } catch (_) { /* private mode */ } }
+    setTimeout(() => map.invalidateSize(), 240); // the map's width changes when the drawer moves
+  }
+  setMenu(narrow.matches ? false : saved() !== "closed", false);
+  requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.remove("preload"))); // no slide on page load
+  $("menu-toggle").addEventListener("click", () => setMenu(!document.body.classList.contains("menu-open"), true));
+  $("scrim").addEventListener("click", () => setMenu(false, false));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && narrow.matches && document.body.classList.contains("menu-open")) { setMenu(false, false); $("menu-toggle").focus(); } });
+  narrow.addEventListener("change", () => setMenu(!narrow.matches && saved() !== "closed", false));
+  const closeOnPhone = () => { if (narrow.matches) setMenu(false, false); };
+
   function setHere(lat, lon, label) {
     here = { lat, lon };
     me.setLatLng([lat, lon]); writeCircle.setLatLng([lat, lon]); camCircle.setLatLng([lat, lon]);
     $("here").textContent = label + "（" + lat.toFixed(5) + ", " + lon.toFixed(5) + "）";
     recognition = null; aiTag = null; showTarget(); $("recog").hidden = true;
+    showScene();
     refresh();
   }
+
+  // ---- sample scene: the bundled photo of a sample place, behind the comment bubbles ---------------
+  let scene = null; // the sample place we are at, if any
+  function distM(a, b, c, d) {
+    const r = 6371000, p1 = a * Math.PI / 180, p2 = c * Math.PI / 180, dp = p2 - p1, dl = (d - b) * Math.PI / 180;
+    return 2 * r * Math.asin(Math.sqrt(Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2));
+  }
+  function showScene() {
+    scene = (cfg.samples || []).find((p) => distM(here.lat, here.lon, p.lat, p.lon) <= SCENE_RADIUS) || null;
+    const img = $("scene"), credit = $("scene-credit");
+    $("snap-sample").hidden = !scene;
+    if (!scene) { img.hidden = true; credit.hidden = true; img.removeAttribute("src"); syncEmpty(); return; }
+    img.src = "/static/samples/" + scene.photo.file; img.alt = scene.name + "のサンプル写真";
+    const a = el("a", null, "Wikimedia Commons"); a.href = scene.photo.source; a.target = "_blank"; a.rel = "noopener noreferrer";
+    credit.replaceChildren(document.createTextNode("サンプル写真：" + scene.name + "／" + scene.photo.author + "（" + scene.photo.license + "）・"), a);
+    img.hidden = !!camStream; credit.hidden = !!camStream; syncEmpty();
+  }
+  function syncEmpty() { $("camera-empty").hidden = !!camStream || !$("scene").hidden || !$("still").hidden; }
 
   // ---- users ------------------------------------------------------------------------------
   const nameOf = Object.fromEntries(cfg.users.map((u) => [u.id, u.name]));
@@ -47,6 +87,7 @@
   });
   function showFriends() {
     const u = cfg.users.find((x) => x.id === user);
+    $("now-user").textContent = "利用者：" + u.name;
     $("friends").textContent = u.friends.length ? "友達：" + u.friends.map((f) => nameOf[f]).join("、") + "（プライベートのコメントを見られます）" : "友達はいません（自分のプライベートと、パブリックだけが見えます）";
   }
 
@@ -56,6 +97,7 @@
     fetch("/api/comments?" + q).then((r) => r.json()).then((list) => {
       nearby = Array.isArray(list) ? list : [];
       drawMap(); drawList(); drawTags();
+      $("count").textContent = nearby.length ? nearby.length + "件" : "";
     });
   }
   function drawMap() {
@@ -93,6 +135,7 @@
   let aiTag = null; // the AI's recognition, shown as its own bubble on the photo
   function drawTags() {
     const box = $("tags"); box.replaceChildren();
+    const placed = aiTag ? [[50, 46]] : [];
     if (aiTag) {
       const t = el("div", "tag ai");
       t.append(el("span", "badge", "AI"), el("span", "t", aiTag.label), el("span", "m", aiTag.note));
@@ -105,19 +148,36 @@
       if (Math.abs(rel) > FOV / 2) return;
       const tag = el("div", "tag " + c.visibility);
       tag.append(el("span", "t", (c.visibility === "private" ? "🔒 " : "") + c.text), el("span", "m", c.author_name + "・" + c.distance_m + "m" + (c.anchor_label ? "・" + c.anchor_label : "")));
-      tag.style.left = (50 + (rel / FOV) * 100) + "%";
-      tag.style.top = Math.min(78, 18 + (c.distance_m / cfg.cameraRadius) * 55) + "%";
+      const left = 50 + (rel / FOV) * 100;
+      let top = Math.min(78, 18 + (c.distance_m / cfg.cameraRadius) * 55);
+      while (placed.some(([l, t]) => Math.abs(l - left) < 30 && Math.abs(t - top) < 22) && top < 84) top += 23; // don't stack bubbles
+      placed.push([left, top]);
+      tag.style.left = left + "%";
+      tag.style.top = top + "%";
       box.append(tag);
     });
   }
 
   // ---- camera and heading -----------------------------------------------------------------------
   $("heading").addEventListener("input", (e) => { heading = +e.target.value; $("heading-v").textContent = heading + "°"; drawTags(); });
+  // Camera on/off switch. Off stops the stream (the camera light goes out) and shows the sample photo again, if any.
+  let camStream = null;
+  function setCamSwitch(on, busy) {
+    const sw = $("cam-start");
+    sw.setAttribute("aria-checked", on ? "true" : "false"); sw.classList.toggle("busy", !!busy); sw.disabled = !!busy;
+    sw.querySelector(".sw-state").textContent = busy ? "起動中…" : (on ? "オン" : "オフ");
+  }
+  function cameraOff() {
+    if (camStream) camStream.getTracks().forEach((t) => t.stop());
+    camStream = null; $("video").srcObject = null; $("video").hidden = true; setCamSwitch(false); showScene();
+  }
   $("cam-start").addEventListener("click", () => {
+    if (camStream) return cameraOff();
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return say("この端末ではカメラを使えません。", true);
+    setCamSwitch(false, true);
     navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false }).then((stream) => {
-      $("video").srcObject = stream; $("camera-empty").hidden = true; $("cam-start").hidden = true;
-    }).catch(() => say("カメラを起動できませんでした。写真を選んで認識することもできます。", true));
+      camStream = stream; $("video").srcObject = stream; $("video").hidden = false; setCamSwitch(true); showScene();
+    }).catch(() => { setCamSwitch(false); say("カメラを起動できませんでした。写真を選んで認識することもできます。", true); });
   });
   $("compass").addEventListener("click", () => {
     const start = () => window.addEventListener("deviceorientation", (e) => {
@@ -129,10 +189,38 @@
       DeviceOrientationEvent.requestPermission().then((s) => (s === "granted" ? start() : say("方位センサーを使えませんでした。", true)));
     } else { start(); }
   });
-  $("locate").addEventListener("click", () => {
-    if (!navigator.geolocation) return say("位置情報を使えません。地図をクリックしてください。", true);
-    navigator.geolocation.getCurrentPosition((p) => { map.setView([p.coords.latitude, p.coords.longitude], 17); setHere(p.coords.latitude, p.coords.longitude, "現在地"); },
-      () => say("現在地を取得できませんでした。地図をクリックしてください。", true), { enableHighAccuracy: true, timeout: 10000 });
+  // Device location: used on start-up (unless the URL names a place) and by the button.
+  function locate(onFail) {
+    if (!navigator.geolocation) return onFail("この端末では位置情報を使えません。");
+    navigator.geolocation.getCurrentPosition((p) => { map.setView([p.coords.latitude, p.coords.longitude], ZOOM); setHere(p.coords.latitude, p.coords.longitude, "現在地"); },
+      () => onFail("現在地を取得できませんでした（位置情報の許可を確認してください）。"), { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
+  }
+  $("locate").addEventListener("click", () => locate((msg) => say(msg + "地図をクリックするか、場所を検索してください。", true)));
+
+  // ---- place search and samples ------------------------------------------------------------------
+  function goTo(lat, lon, label) { map.setView([lat, lon], ZOOM); setHere(lat, lon, label); closeOnPhone(); }
+  const SRC = { sample: "サンプル", anchor: "登録済みの対象", gsi: "地名・住所" };
+  $("search").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const q = $("q").value.trim(); const ul = $("results");
+    if (!q) return;
+    ul.hidden = false; ul.replaceChildren(el("li", "note", "検索しています…"));
+    fetch("/api/search?q=" + encodeURIComponent(q)).then((r) => r.json()).then((body) => {
+      ul.replaceChildren();
+      if (body.error) { ul.append(el("li", "note", body.error)); return; }
+      if (body.note) ul.append(el("li", "note", body.note));
+      if (!body.results.length) ul.append(el("li", "note", "見つかりませんでした。別の言葉で試してください。"));
+      body.results.forEach((r) => {
+        const b = el("button", null, r.title); b.type = "button"; b.append(el("span", "src", SRC[r.source] || ""));
+        b.addEventListener("click", () => { ul.hidden = true; goTo(r.lat, r.lon, r.title); });
+        const li = el("li"); li.append(b); ul.append(li);
+      });
+    }).catch(() => { ul.replaceChildren(el("li", "note", "サーバーに接続できませんでした。")); });
+  });
+  (cfg.samples || []).forEach((p) => {
+    const b = el("button", "sample", p.name); b.type = "button";
+    b.addEventListener("click", () => goTo(p.lat, p.lon, p.name));
+    $("samples").append(b);
   });
 
   // ---- recognition ----------------------------------------------------------------------------------
@@ -160,17 +248,17 @@
     img.hidden = false; $("still-close").hidden = false; $("camera-empty").hidden = true;
   }
   $("still-close").addEventListener("click", () => {
-    $("still").hidden = true; $("still-close").hidden = true; aiTag = null; drawTags();
-    if (!$("video").srcObject) $("camera-empty").hidden = false;
+    $("still").hidden = true; $("still-close").hidden = true; aiTag = null; drawTags(); syncEmpty();
   });
   function recognize(original) {
     showStill(original);
     const box0 = $("recog"); box0.hidden = false; box0.className = "recog"; box0.textContent = "写真を準備しています…";
     shrink(original).then((blob) => send(blob));
   }
-  function send(blob) {
+  function send(blob, sampleId) {
     const fd = new FormData();
-    fd.append("user", user); fd.append("lat", here.lat); fd.append("lon", here.lon); fd.append("photo", blob, "photo.jpg");
+    fd.append("user", user); fd.append("lat", here.lat); fd.append("lon", here.lon);
+    if (sampleId) fd.append("sample", sampleId); else fd.append("photo", blob, "photo.jpg");
     if (cfg.external) fd.append("consent", $("consent").checked ? "yes" : "no");
     const box = $("recog"); box.hidden = false; box.className = "recog"; box.textContent = "AIが写真の対象を見分けています…";
     post("/api/recognize", fd, true).then(({ ok, body }) => {
@@ -197,6 +285,12 @@
     if (!v.srcObject || !v.videoWidth) { $("file").click(); return; }
     const c = document.createElement("canvas"); c.width = v.videoWidth; c.height = v.videoHeight;
     c.getContext("2d").drawImage(v, 0, 0); c.toBlob((b) => recognize(b), "image/jpeg", 0.9);
+  });
+  $("snap-sample").addEventListener("click", () => {
+    if (!scene) return;
+    if (camStream) cameraOff(); // show the sample photo the AI is looking at
+    $("still").hidden = true; $("still-close").hidden = true; syncEmpty();
+    send(null, scene.id); closeOnPhone();
   });
   $("file").addEventListener("change", (e) => { if (e.target.files[0]) recognize(e.target.files[0]); e.target.value = ""; });
 
@@ -228,5 +322,9 @@
   if (q.has("heading")) { heading = (+q.get("heading") || 0) % 360; $("heading").value = heading; $("heading-v").textContent = heading + "°"; }
   showFriends(); showTarget();
   const lat = parseFloat(q.get("lat")), lon = parseFloat(q.get("lon"));
-  if (isFinite(lat) && isFinite(lon)) { map.setView([lat, lon], 17); setHere(lat, lon, "指定した地点"); } else { refresh(); }
+  if (isFinite(lat) && isFinite(lon)) { map.setView([lat, lon], ZOOM); setHere(lat, lon, "指定した地点"); }
+  else {
+    refresh();
+    locate((msg) => { $("here").textContent = msg + "仮に東京駅にいることにしています。"; });
+  }
 })();

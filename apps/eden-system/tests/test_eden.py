@@ -212,3 +212,61 @@ def test_delete_through_the_api_requires_csrf_and_ownership():
     assert c.post(f"/api/comments/{cid}/delete", json={"user": "aoi"}, headers={"X-CSRF-Token": token}).status_code == 400
     assert c.post(f"/api/comments/{cid}/delete", json={"user": "sakura"}, headers={"X-CSRF-Token": token}).status_code == 200
     assert c.get(f"/api/comments?user=sakura&lat={LAT}&lon={LON}").get_json() == []
+
+
+# ---- sample places and place search ---------------------------------------------------------------
+def test_samples_are_seeded_once_and_visible_to_everyone(store):
+    store.seed_samples()
+    store.seed_samples()  # idempotent
+    for lat, lon, label in ((35.65950, 139.70055, "渋谷スクランブル交差点"), (35.71106, 139.79631, "浅草 雷門"),
+                            (34.66893, 135.50124, "道頓堀グリコサイン")):
+        seen = store.visible_comments("sakura", lat, lon, 200)
+        assert len(seen) >= 3 and all(c["visibility"] == "public" for c in seen)
+        assert any(c["anchor_label"] == label for c in seen)
+        assert len(store.anchors_near(lat, lon)) == 1
+
+
+def test_local_search_finds_samples_by_alias(store):
+    store.seed_samples()
+    assert store.search_local("グリコ")[0]["title"] == "道頓堀グリコサイン"
+    assert store.search_local("大阪のグリコ")[0]["title"] == "道頓堀グリコサイン"
+    assert store.search_local("スクランブル")[0]["title"] == "渋谷スクランブル交差点"
+
+
+def test_search_api_merges_local_and_external_and_survives_failures():
+    calls = []
+
+    def geo(q):
+        calls.append(q)
+        return [{"title": "大阪府大阪市中央区道頓堀", "lat": 34.6685, "lon": 135.5032, "source": "gsi"}]
+
+    store = Store(":memory:", now=Clock()); store.seed_samples()
+    app = create_app(MockVision(), store, geocoder=geo); app.testing = True
+    body = app.test_client().get("/api/search?q=道頓堀").get_json()
+    assert [r["source"] for r in body["results"]] == ["sample", "gsi"] and body["note"] is None and calls == ["道頓堀"]
+
+    def broken(_q):
+        raise OSError("offline")
+
+    app = create_app(MockVision(), store, geocoder=broken); app.testing = True
+    c = app.test_client()
+    body = c.get("/api/search?q=グリコ").get_json()
+    assert body["results"][0]["title"] == "道頓堀グリコサイン" and body["note"]
+    assert c.get("/api/search?q=").status_code == 400
+    assert c.get("/api/search?q=" + "あ" * 61).status_code == 400
+
+
+def test_sample_photo_is_read_on_the_server_and_matches_its_place():
+    store = Store(":memory:", now=Clock()); store.seed_samples()
+    app = create_app(MockVision(), store); app.testing = True
+    c = app.test_client()
+    token = re.search(r'data-csrf="([^"]+)"', c.get("/").get_data(as_text=True)).group(1)
+    for sid, lat, lon, label in (("shibuya", 35.65950, 139.70055, "渋谷スクランブル交差点"), ("asakusa", 35.71106, 139.79631, "浅草 雷門"),
+                                 ("glico", 34.66893, 135.50124, "道頓堀グリコサイン")):
+        r = c.post("/api/recognize", data={"user": "sakura", "lat": str(lat), "lon": str(lon), "sample": sid},
+                   headers={"X-CSRF-Token": token}, content_type="multipart/form-data")
+        body = r.get_json()
+        assert r.status_code == 200 and body["matched"]["label"] == label and len(body["comments"]) >= 2
+    r = c.post("/api/recognize", data={"user": "sakura", "lat": "35", "lon": "139", "sample": "../../etc"},
+               headers={"X-CSRF-Token": token}, content_type="multipart/form-data")
+    assert r.status_code == 400

@@ -2,24 +2,31 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
+import json
 import logging
 import math
 import os
 import secrets
 import threading
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from flask import Flask, abort, jsonify, render_template, request, session
 
-from .store import CAMERA_RADIUS_M, DEMO_CENTER, MAX_TEXT, WRITE_RADIUS_M, RuleError, Store
+from .store import CAMERA_RADIUS_M, DEMO_CENTER, MAX_TEXT, SAMPLE_PLACES, WRITE_RADIUS_M, RuleError, Store
 from .vision import ClaudeVision, MockVision, Vision, VisionError, prepare_photo
 
 log = logging.getLogger("eden")
 DEFAULT_PORT = 8766
 APP_ROOT = Path(__file__).resolve().parents[2]
+SAMPLE_DIR = Path(__file__).resolve().parent / "static" / "samples"
 PENDING_TTL_S = 600
+GSI_SEARCH = "https://msearch.gsi.go.jp/address-search/AddressSearch?q="
+MAX_QUERY = 60
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src 'self' blob:; "
        "img-src 'self' data: blob: https://cyberjapandata.gsi.go.jp; frame-ancestors 'none'; base-uri 'none'")
 
@@ -32,6 +39,25 @@ def vision_from_env(provider: str) -> Vision:
     raise ValueError(f"unknown EDEN_AI_PROVIDER: {provider!r} (use 'mock' or 'claude')")
 
 
+def gsi_search(query: str, limit: int = 6) -> list[dict]:
+    """Place-name / address search with the GSI (国土地理院) API. Only the query text is sent."""
+    req = urllib.request.Request(GSI_SEARCH + urllib.parse.quote(query), headers={"User-Agent": "eden-system-prototype"})
+    with urllib.request.urlopen(req, timeout=6) as res:  # noqa: S310 - fixed https host
+        data = json.loads(res.read(1_000_000))
+    out = []
+    for f in data if isinstance(data, list) else []:
+        try:
+            lon, lat = (float(v) for v in f["geometry"]["coordinates"][:2])
+            title = str(f["properties"]["title"])[:80]
+        except (KeyError, TypeError, ValueError):
+            continue
+        if math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180:
+            out.append({"title": title, "lat": lat, "lon": lon, "source": "gsi"})
+        if len(out) >= limit:
+            break
+    return out
+
+
 def _coord(value, lo: float, hi: float) -> float:
     try:
         v = float(value)
@@ -42,12 +68,26 @@ def _coord(value, lo: float, hi: float) -> float:
     return v
 
 
-def create_app(vision: Vision | None = None, store: Store | None = None) -> Flask:
+def create_app(vision: Vision | None = None, store: Store | None = None, geocoder=gsi_search) -> Flask:
     app = Flask(__name__)
     app.config.update(SECRET_KEY=secrets.token_bytes(32), MAX_CONTENT_LENGTH=9 * 1024 * 1024,
                       SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict")
     the_vision = vision or vision_from_env(os.environ.get("EDEN_AI_PROVIDER", "mock"))
-    db = store or Store(APP_ROOT / "instance" / "eden.db")
+    samples_by_id = {p["id"]: p for p in SAMPLE_PLACES}
+
+    def sample_photo(sample_id: str) -> bytes:
+        place = samples_by_id.get(sample_id)
+        if place is None:
+            abort(400, "サンプルが見つかりません。")
+        return (SAMPLE_DIR / place["photo"]["file"]).read_bytes()
+
+    if isinstance(the_vision, MockVision):  # the mock "knows" the bundled sample photos, so the demo matches them
+        for p in SAMPLE_PLACES:
+            the_vision.known.setdefault(hashlib.sha256(prepare_photo(sample_photo(p["id"]))).hexdigest(), p["anchor"][0])
+    if store is None:
+        store = Store(APP_ROOT / "instance" / "eden.db")
+        store.seed_samples()
+    db = store
     pending: dict[str, dict] = {}  # recognition results waiting for a comment, kept on the server
     lock = threading.Lock()
 
@@ -89,7 +129,8 @@ def create_app(vision: Vision | None = None, store: Store | None = None) -> Flas
 
     @app.get("/")
     def index():
-        cfg = {"users": db.users(), "center": DEMO_CENTER, "writeRadius": WRITE_RADIUS_M, "cameraRadius": CAMERA_RADIUS_M,
+        samples = [{"id": p["id"], "name": p["name"], "lat": p["lat"], "lon": p["lon"], "photo": p["photo"]} for p in SAMPLE_PLACES]
+        cfg = {"users": db.users(), "center": DEMO_CENTER, "samples": samples, "writeRadius": WRITE_RADIUS_M, "cameraRadius": CAMERA_RADIUS_M,
                "maxText": MAX_TEXT, "external": the_vision.external, "model": getattr(the_vision, "model", "")}
         return render_template("index.html", csrf=csrf_token(), cfg=cfg, vision=the_vision)
 
@@ -100,6 +141,21 @@ def create_app(vision: Vision | None = None, store: Store | None = None) -> Flas
         radius = min(_coord(request.args.get("radius", CAMERA_RADIUS_M), 1, 5000), 5000)
         return jsonify(db.visible_comments(user, lat, lon, radius))
 
+    @app.get("/api/search")
+    def search():
+        query = str(request.args.get("q", "")).strip()
+        if not query or len(query) > MAX_QUERY:
+            abort(400, f"検索語は1〜{MAX_QUERY}文字で入力してください。")
+        results = db.search_local(query)
+        note = None
+        try:
+            seen = {r["title"] for r in results}
+            results += [r for r in geocoder(query) if r["title"] not in seen]
+        except Exception:  # noqa: BLE001 - network/API failure must not break local results
+            log.warning("place search: external lookup failed")  # the query is not logged
+            note = "地名検索サービスに接続できませんでした（サンプルと登録済みの対象だけを表示しています）。"
+        return jsonify(results=results[:8], note=note)
+
     @app.post("/api/recognize")
     def recognize():
         user = user_arg(request.form.get("user"))
@@ -107,11 +163,15 @@ def create_app(vision: Vision | None = None, store: Store | None = None) -> Flas
         if the_vision.external and request.form.get("consent") != "yes":
             return jsonify(error="外部AIへ写真を送ることに同意したときだけ認識します。"), 400
         photo = request.files.get("photo")
-        if photo is None:
+        if request.form.get("sample"):
+            raw = sample_photo(str(request.form["sample"]))  # bundled photo, read from disk on the server
+        elif photo is not None:
+            raw = photo.read()
+        else:
             abort(400, "写真がありません。")
         started = time.monotonic()
         try:
-            jpeg = prepare_photo(photo.read())
+            jpeg = prepare_photo(raw)
             candidates = db.anchors_near(lat, lon)
             rec = the_vision.recognize(jpeg, candidates)
         except VisionError as exc:
