@@ -22,8 +22,8 @@
     maxZoom: 18, attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html">地理院タイル</a>',
   }).addTo(map);
   const me = L.marker([here.lat, here.lon], { icon: L.divIcon({ className: "", html: '<div class="me"></div>', iconSize: [16, 16] }), title: "今いる場所" }).addTo(map);
-  const writeCircle = L.circle([here.lat, here.lon], { radius: cfg.writeRadius, color: "#7c3aed", weight: 2, fillOpacity: 0.06 }).addTo(map);
-  const camCircle = L.circle([here.lat, here.lon], { radius: cfg.cameraRadius, color: "#64748b", weight: 1, dashArray: "4 4", fill: false }).addTo(map);
+  const writeCircle = L.circle([here.lat, here.lon], { radius: cfg.writeRadius, color: "#a78bfa", weight: 2, fillOpacity: 0.12 }).addTo(map);
+  const camCircle = L.circle([here.lat, here.lon], { radius: cfg.cameraRadius, color: "#8f9bb3", weight: 1, dashArray: "4 4", fill: false }).addTo(map);
   const commentLayer = L.layerGroup().addTo(map);
   map.on("click", (e) => setHere(e.latlng.lat, e.latlng.lng, "地図で指定した地点"));
 
@@ -104,7 +104,7 @@
     commentLayer.clearLayers();
     nearby.forEach((c) => {
       const tip = el("span", null, (c.visibility === "private" ? "🔒 " : "") + c.author_name + "：" + c.text);
-      L.circleMarker([c.lat, c.lon], { radius: 7, color: "#fff", weight: 2, fillColor: c.visibility === "private" ? "#15803d" : "#2563eb", fillOpacity: 0.95 })
+      L.circleMarker([c.lat, c.lon], { radius: 7, color: "#0b0f17", weight: 2, fillColor: c.visibility === "private" ? "#4ade80" : "#60a5fa", fillOpacity: 0.95 })
         .bindTooltip(tip, { direction: "top" }).addTo(commentLayer);
     });
   }

@@ -1,16 +1,30 @@
-# ハザードマップナビ — 今いる場所から、安全な避難先へ
+# ハザードマップナビ ＆ EDEN SYSTEM
 
 南国アールスタジオ株式会社 AI エンジニア採用課題の提出物です。
-提出経路は **A（企画）+ B（簡易プロトタイプ）**、C（既存の開発経験）は企画書の中で短く触れています。
-ローカルで動かす試作で、公開デプロイはしていません。
+提出経路は **A（企画）+ B（簡易プロトタイプ）** で、C（既存の開発経験）は企画書の中で短く触れています。
+どちらもローカルで動かす試作で、公開デプロイはしていません。
 
-- **企画書**: [docs/submission/hazardmap-navi-proposal.pdf](docs/submission/hazardmap-navi-proposal.pdf)（編集用 [.pptx](docs/submission/hazardmap-navi-proposal.pptx)）
+このリポジトリには、2つのアプリが入っています。
+
+| | ハザードマップナビ（メイン） | EDEN SYSTEM（補足） |
+|---|---|---|
+| ひとことで | 今いる場所の浸水の想定と、災害に合った避難先・徒歩経路・連絡先を、オープンデータからすぐに示す | 場所と、AIが写真から見分けた建物・看板・モノにコメントを残す。その場所にいる人だけが書ける |
+| AI の役割 | 計算済みの事実と公式資料だけをもとに「今やること」を説明する。避難先や経路は選ばない | 写真から対象を見分けてコメントを結び付ける。パブリックのコメントの内容を確認する |
+| 起動 | `uv run python -m hinan` → http://127.0.0.1:8765 | `cd apps/eden-system && uv run python -m eden` → http://127.0.0.1:8766 |
+| 場所 | リポジトリ直下（`src/hinan/`） | [`apps/eden-system/`](apps/eden-system/)（依存・起動・テストを分けた別アプリ） |
+
+- **企画書**: [docs/submission/hazardmap-navi-proposal.pdf](docs/submission/hazardmap-navi-proposal.pdf)（編集用 [.pptx](docs/submission/hazardmap-navi-proposal.pptx)）。EDEN SYSTEM は補足のスライドで紹介しています。
 - **画面キャプチャ**: [docs/submission/screenshots/](docs/submission/screenshots/)
-- **評価結果**: [実際のAI](docs/evaluation/results.md) ／ [モック](docs/evaluation/results-mock.md)
-- **設計の記録**: [ADR 0002（ハザードマップナビ）](docs/decisions/0002-evacuation-guide-stack.md)、[データ台帳](docs/architecture/data-inventory.md)、[OSS台帳](docs/architecture/open-source-inventory.md)
-- **補足のアプリ**: [EDEN SYSTEM](apps/eden-system/)（場所と、AIが写真から見分けたモノにコメントを残す。[仕様](docs/product/eden-system-spec.md)、[ADR 0003](docs/decisions/0003-eden-system-stack.md)）
+- **評価結果（ハザードマップナビ）**: [実際のAI](docs/evaluation/results.md) ／ [モック](docs/evaluation/results-mock.md)
+- **設計の記録**: [ADR 0002（ハザードマップナビ）](docs/decisions/0002-evacuation-guide-stack.md)、[ADR 0003（EDEN SYSTEM）](docs/decisions/0003-eden-system-stack.md)、[EDEN SYSTEM 仕様](docs/product/eden-system-spec.md)、[データ台帳](docs/architecture/data-inventory.md)、[OSS台帳](docs/architecture/open-source-inventory.md)
 
-## 何ができるか（1画面・1機能）
+---
+
+## 1. ハザードマップナビ — 今いる場所から、安全な避難先へ
+
+![ハザードマップナビの画面（大阪市此花区・津波）](docs/submission/screenshots/1-tsunami-nishikujo.png)
+
+### 何ができるか（1画面・1機能）
 
 対象地域（**大阪市此花区・埼玉県八潮市・埼玉県三郷市**）で、①地域 → ②災害の種類（津波・高潮・洪水・地震）→ ③今いる場所（現在地か地図のクリック）を選ぶと、
 
@@ -19,15 +33,17 @@
 3. **連絡先**（119・110・171と、その地域の役所）を表示します。
 4. 画面右下の **「AIに質問」でチャット**が開きます。AI には計算済みの事実と公式資料（気象庁など）の抜粋だけを渡し、根拠にない数値や候補にない施設名を含む回答は表示しません。避難先や経路を AI が選ぶことはありません。
 
-## 使ったオープンデータとOSS
+### AIの使い方と安全設計
 
-| 種類 | 内容 |
+| 論点 | 設計 |
 |---|---|
-| オープンデータ | 国土地理院 指定緊急避難場所データ、ハザードマップポータルサイト（浸水想定）、OpenStreetMap、地理院タイル |
-| OSS | OSMnx（データ取得）、Leaflet（地図）、Flask、Pillow、Pydantic、pytest |
-| AI | Claude（ローカルの Claude Code CLI 経由。静的な API キーは使わない） |
+| 命に関わる部分 | 浸水深・避難先の絞り込み・経路は決定的に計算する。AI は説明だけ |
+| 根拠 | 気象庁・防災庁の公式ページから選んだ根拠カードを、災害の種類と状況で選んで渡す（RAG）。再学習はしない |
+| 出力の検査 | スキーマ、数値と施設名が事実・根拠にあるかの検査、根拠IDの検査。違反したら表示しない |
+| 外部送信 | 同意したときだけ。送るのは計算結果と質問文で、座標は送らない。質問文はログに残さない |
+| Web | CSRF、CSP（インラインスクリプト禁止）、入力検証、127.0.0.1 のみで待受 |
 
-## 起動
+### 起動
 
 [uv](https://docs.astral.sh/uv/) が必要です。
 
@@ -39,6 +55,69 @@ HINAN_AI_PROVIDER=claude uv run python -m hinan          # 実AI（ローカル�
 
 `http://127.0.0.1:8765/?area=yashio&hazard=flood` や `?lat=34.68241&lon=135.4705&hazard=tsunami` のように、地域や地点を指定して開けます。
 
+### 限界
+
+- これは採用課題の試作です。実際の避難では、各自治体・気象庁の最新の発表と現地の状況を優先してください。
+- 浸水深は想定です。避難場所の開設・収容状況、通行止めや浸水中の通行可否は考慮していません。
+- AI の検査は数値と施設名に限られ、一般論の混入は検出できません。
+
+---
+
+## 2. EDEN SYSTEM — 場所とモノに、コメントを残す
+
+![EDEN SYSTEM の画面（渋谷スクランブル交差点のサンプル）](docs/submission/screenshots/7-eden-system.png)
+
+アニメ「東のエデン」の東のエデンシステム（画像認識で対象に情報を結び付ける）と、セカイカメラ（GPS で情報を分類）を発想の元にした補足の試作です。
+ハザードマップナビの「この先の構想」にある、避難経路上の危険（冠水・倒壊・通行止め）を住民がその場所に残して共有する仕組みの土台にもなります。
+
+### 何ができるか
+
+1. **その場所にいる人だけが書ける**: 今いる場所から50m以内にだけコメントを残せます。近く（200m以内）のコメントは、カメラ越し（方角に合わせて吹き出しを浮かべる）と地図の両方に表示します。
+2. **2種類の公開範囲**: プライベート（友達だけに見え、24時間で消える。例: 待ち合わせの「ちょっと離れてる。待ってて」）と、パブリック（誰でも見られる。例: 「この先のラーメン屋はおいしい！」）。
+3. **AI が写真から対象を見分ける**: 撮った写真から建物・看板・モノを見分け、その対象にコメントを結び付けます。同じ対象をもう一度撮ると、結び付いたコメントが出てきます。
+4. **場所の検索とサンプル**: 起動時はデバイスの現在地を使います。地名・住所で検索でき、**渋谷スクランブル交差点・浅草 雷門・道頓堀グリコサイン** にはサンプルのコメントと写真を用意しています。サンプルの場所では「サンプル写真で認識」で AI 認識を試せます。
+
+画面は、ワンカラム（上にカメラ、下に地図）と、操作をまとめた開閉式の左メニューの構成です。デモ利用者「あおい」「ゆうと」（友達同士）と「さくら」（友達なし）を切り替えると、プライベートのコメントが友達にだけ見えることを確かめられます。
+
+### AIの使い方と安全設計
+
+| 論点 | 設計 |
+|---|---|
+| 人物 | 人の顔や姿から個人を特定しない。人物が主に写った写真にはコメントを結び付けない。AI に人物の属性を推測させない |
+| 写真 | 位置情報などのメタデータを除去・縮小してから AI に渡す。外部AIへ送るのは同意したときだけ |
+| パブリック投稿 | AI が悪口・個人情報・他人の居場所をさらす内容を確認し、載せない |
+| 書き込みの条件 | 距離・公開範囲・期限・削除（本人のみ）は AI ではなくサーバーの決定的なルールで判定する |
+| 外部への問い合わせ | 場所の検索は国土地理院の地名検索 API を使い、検索語だけを送る（位置は送らない） |
+| Web | ハザードマップナビと同じく CSRF・CSP・入力検証・127.0.0.1 のみで待受 |
+
+### 起動
+
+```bash
+cd apps/eden-system
+uv sync
+uv run python -m eden                               # http://127.0.0.1:8766 （モックAI: 外部送信なし）
+EDEN_AI_PROVIDER=claude uv run python -m eden       # 実AI（ローカルの Claude Code の認証を使う）
+```
+
+`?user=yuto&lat=35.65950&lon=139.70055&heading=0` のように、利用者・場所・方角を指定して開けます。詳しくは [apps/eden-system/README.md](apps/eden-system/README.md)。
+
+### 限界
+
+- 在場判定はブラウザが送る位置で行うため、偽装は防げません。方位センサーの精度は端末によって差があります。
+- 友達登録（招待・承認）、ログイン、広告は試作に含めていません。
+- スマホのブラウザでカメラ・位置・方位センサーを使うには HTTPS が必要です（PC の localhost は例外）。
+
+---
+
+## 使ったオープンデータとOSS
+
+| 種類 | 内容 |
+|---|---|
+| オープンデータ | 国土地理院 指定緊急避難場所データ、ハザードマップポータルサイト（浸水想定）、OpenStreetMap、地理院タイル、国土地理院 地名検索 API |
+| 写真 | EDEN SYSTEM のサンプル写真 3枚（Wikimedia Commons。CC0・パブリックドメイン・CC BY-SA 4.0。出典は [OSS台帳](docs/architecture/open-source-inventory.md) と画面に表示） |
+| OSS | OSMnx（データ取得）、Leaflet（地図）、Flask、Pillow、Pydantic、pytest |
+| AI | Claude（ローカルの Claude Code CLI 経由。静的な API キーは使わない） |
+
 ## 検証
 
 ```bash
@@ -46,19 +125,3 @@ HINAN_AI_PROVIDER=claude uv run python -m hinan          # 実AI（ローカル�
 uv run python scripts/run_eval.py --provider claude      # 実AIで13ケースを評価（docs/evaluation/results.md）
 uv run --frozen --group data python scripts/fetch_data.py  # オープンデータの再取得（開発時のみ）
 ```
-
-## AIの使い方と安全設計
-
-| 論点 | 設計 |
-|---|---|
-| 命に関わる部分 | 浸水深・避難先の絞り込み・経路は決定的に計算する。AI は説明だけ |
-| 根拠 | 気象庁・防災庁の公式ページから選んだ根拠カードを、災害の種類と状況で選んで渡す（RAG）。再学習はしない |
-| 出力の検査 | スキーマ、数値と施設名が事実・根拠にあるかの検査、根拠IDの検査。違反したら表示しない |
-| 外部送信 | 同意したときだけ。送るのは計算結果と質問文で、座標は送らない。質問文はログに残さない |
-| Web | CSRF、CSP（インラインスクリプト禁止）、入力検証、127.0.0.1 のみで待受 |
-
-## 限界
-
-- これは採用課題の試作です。実際の避難では、各自治体・気象庁の最新の発表と現地の状況を優先してください。
-- 浸水深は想定です。避難場所の開設・収容状況、通行止めや浸水中の通行可否は考慮していません。
-- AI の検査は数値と施設名に限られ、一般論の混入は検出できません。
